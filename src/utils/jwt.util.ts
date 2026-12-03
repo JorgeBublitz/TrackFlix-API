@@ -43,11 +43,11 @@ export class JwtUtil {
   }
 
   static verifyAccessToken(token: string): JwtPayload {
-    return jwt.verify(token, env.jwtAccessSecret) as JwtPayload;
+    return jwt.verify(token, env.jwtAccessSecret, { algorithms: ['HS256'] }) as JwtPayload;
   }
 
   static verifyRefreshToken(token: string): JwtPayload {
-    return jwt.verify(token, env.jwtRefreshSecret) as JwtPayload;
+    return jwt.verify(token, env.jwtRefreshSecret, { algorithms: ['HS256'] }) as JwtPayload;
   }
 
   static getRefreshTokenExpirationDate(): Date {
