@@ -1,131 +1,135 @@
+<div align="center">
+
 # TrackFlix API
 
+**API REST para gerenciamento de favoritos, watchlist, histórico, comentários e rede de amigos integrada a IDs de filmes e séries (TMDB).**
+
 [![CI](https://github.com/JorgeBublitz/trackflix-api/actions/workflows/ci.yml/badge.svg)](https://github.com/JorgeBublitz/trackflix-api/actions/workflows/ci.yml)
-![Node.js](https://img.shields.io/badge/Node.js-22-339933?logo=node.js&logoColor=white)
-![TypeScript](https://img.shields.io/badge/TypeScript-5-3178C6?logo=typescript&logoColor=white)
-![PostgreSQL](https://img.shields.io/badge/PostgreSQL-Prisma-4169E1?logo=postgresql&logoColor=white)
-[![Licença](https://img.shields.io/badge/licen%C3%A7a-MIT-informational)](LICENSE)
+[![TypeScript](https://img.shields.io/badge/TypeScript-5.9-3178C6?style=flat-square&logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
+[![Node.js](https://img.shields.io/badge/Node.js-Express_5-339933?style=flat-square&logo=node.js&logoColor=white)](https://expressjs.com/)
+[![Prisma](https://img.shields.io/badge/Prisma-6-2D3748?style=flat-square&logo=prisma&logoColor=white)](https://www.prisma.io/)
+[![PostgreSQL](https://img.shields.io/badge/PostgreSQL-17-4169E1?style=flat-square&logo=postgresql&logoColor=white)](https://www.postgresql.org/)
+[![Zod](https://img.shields.io/badge/Zod-4-3E67B1?style=flat-square&logo=zod&logoColor=white)](https://zod.dev/)
+[![Vitest](https://img.shields.io/badge/Vitest-3-6E9F18?style=flat-square&logo=vitest&logoColor=white)](https://vitest.dev/)
 
-API REST que funciona como backend de um app de filmes e séries. Cada usuário mantém suas listas pessoais (favoritos, watchlist e histórico), comenta em títulos e adiciona amigos.
+[Visão Geral](#visão-geral) · [Funcionalidades](#funcionalidades) · [Arquitetura](#arquitetura) · [Endpoints](#principais-endpoints) · [Segurança](#segurança--qualidade) · [Como Rodar](#como-rodar)
 
-Os dados dos filmes vêm da [TMDB](https://www.themoviedb.org/): o frontend consulta a TMDB e a API guarda apenas o ID de cada título (`crossoverId`) junto com os dados do usuário.
+</div>
 
-## Destaques técnicos
+---
 
-- **Autenticação JWT com refresh token rotativo**: cada renovação invalida o token anterior, e o logout revoga a sessão.
-- **Validação com Zod** em body e parâmetros de rota, com mensagens de erro por campo.
-- **Erros tratados de forma centralizada**: registro duplicado retorna `409`, referência inexistente retorna `404`, JSON malformado retorna `400`. Nenhum desses casos vira `500`.
-- **Segurança**: senhas com bcrypt, Helmet, CORS configurável, rate limiting e login com mensagem única para não revelar quais emails estão cadastrados.
-- **31 endpoints versionados (`/v2`)** documentados no Swagger.
-- **Testes de integração** com Vitest e Supertest contra um PostgreSQL real, rodando no **GitHub Actions** a cada push. O CI também confere se as migrations batem com o schema do Prisma.
+## Visão Geral
 
-## Deploy
+A **TrackFlix API** é um backend RESTful em Node.js, Express 5, TypeScript, Prisma e PostgreSQL voltado para plataformas de acompanhamento audiovisual. Ela gerencia autenticação com Access + Refresh Token, listas pessoais e públicas (`favorites`, `watchlist`, `history`) baseadas em `crossoverId` (IDs de obras na TMDB), sistema de comentários com curtidas e conexões entre amigos.
 
-A API já foi publicada na **Render**, com o banco PostgreSQL no **Supabase**, e consumida por um frontend na **Vercel**. Hoje esse deploy está fora do ar. Para testar, rode localmente seguindo os passos abaixo.
+## Funcionalidades
 
-## Stack
-
-| Camada | Tecnologias |
-| --- | --- |
-| Runtime e linguagem | Node.js, TypeScript |
-| Framework | Express 5 |
-| Banco de dados | PostgreSQL com Prisma ORM |
-| Validação | Zod |
-| Segurança | JWT, bcryptjs, Helmet, express-rate-limit, CORS |
-| Documentação | Swagger (OpenAPI 3) |
-| Qualidade | Vitest, Supertest, ESLint, GitHub Actions |
+- **Autenticação JWT Completa (`/api/auth/v2`):** cadastro, login, renovação de sessão via refresh token persistido no PostgreSQL, logout com revogação, perfil autenticado (`/me`), busca e manutenção de usuários.
+- **Listas Audiovisuais (Privadas e Públicas):** gerenciamento de favoritos, watchlist e histórico por `crossoverId` com unicidade composta (`[userId, crossoverId]`) e endpoints públicos para visualização de listas de outros usuários.
+- **Comentários e Interações:** publicação, listagem por obra (`crossoverId`), edição, exclusão pelo autor e ações de curtir (`like`) e descurtir (`unlike`).
+- **Rede de Amigos:** adição, remoção e listagem privada/pública de amizades entre usuários.
+- **Documentação OpenAPI:** Swagger UI disponível em `/api-docs`.
 
 ## Arquitetura
 
-```
-src/
-├── routes/v2/     # Definição das rotas e dos middlewares de cada grupo
-├── controllers/   # Entrada e saída HTTP
-├── services/      # Regras de negócio e acesso ao banco (Prisma)
-├── middlewares/   # Autenticação JWT e validação com Zod
-├── utils/         # JWT, hash, schemas Zod e tratamento de erros
-├── docs/          # Especificação OpenAPI (Swagger)
-├── app.ts         # Configuração do Express
-└── server.ts      # Inicialização e encerramento gracioso
-prisma/            # Schema e migrations
-tests/             # Testes de integração
+```mermaid
+flowchart LR
+    Client["Cliente Web / Mobile"] --> App["Express 5\nHelmet · RateLimit · CORS · no-store"]
+    App --> Routes["Routes (/api/*/v2)\nauthMiddleware · validate (Zod)"]
+    Routes --> Controllers["Controllers\n(Auth, Lists, Comments, Friends)"]
+    Controllers --> Services["Services\n(Regras de Negócio + JwtUtil/HashUtil)"]
+    Services --> Prisma["Prisma ORM"]
+    Prisma --> DB[("PostgreSQL")]
 ```
 
-## Endpoints
-
-Todas as rotas ficam sob `/api`. As rotas marcadas com 🔒 exigem `Authorization: Bearer <accessToken>`.
-
-| Grupo | Rotas |
-| --- | --- |
-| **Auth** `/auth/v2` | `POST /register` · `POST /login` · `POST /refresh` · `POST /logout` 🔒 · `GET /me` 🔒 |
-| **Usuários** `/auth/v2` | `GET /users` · `GET /getByName?name=` · `PUT /users/:id` 🔒 · `DELETE /users/:id` 🔒 |
-| **Favoritos** `/favorites/v2` | `GET` · `POST` · `DELETE /favorite` 🔒 · `GET /publicFavorite?userId=` |
-| **Watchlist** `/watchList/v2` | `GET` · `POST` · `DELETE /watchlist` 🔒 · `GET /publicWatchlist?userId=` |
-| **Histórico** `/history/v2` | `GET` · `POST` · `DELETE /history` 🔒 · `GET /publicHistory?userId=` |
-| **Comentários** `/comments/v2` | `POST /comments` 🔒 · `GET /comments/:crossoverId` · `PUT` · `DELETE /comments/:commentId` 🔒 · `POST /comments/:commentId/like` 🔒 · `POST /comments/:commentId/unlike` 🔒 |
-| **Amigos** `/friends/v2` | `GET /friends` 🔒 · `POST` · `DELETE /friends/:friendId` 🔒 · `GET /publicFriends?userId=` |
-
-A documentação interativa, com os formatos de requisição e resposta, fica em `http://localhost:3000/api-docs`.
-
-Exemplo:
-
-```bash
-# Login
-curl -X POST http://localhost:3000/api/auth/v2/login \
-  -H "Content-Type: application/json" \
-  -d '{"email": "jorge@email.com", "password": "Senha@123"}'
-
-# Adicionar "Clube da Luta" (ID 550 na TMDB) aos favoritos
-curl -X POST http://localhost:3000/api/favorites/v2/favorite \
-  -H "Authorization: Bearer <accessToken>" \
-  -H "Content-Type: application/json" \
-  -d '{"crossoverId": 550}'
+```text
+trackflix-api/
+├── .github/workflows/ci.yml      # Pipeline CI (Postgres 16, migrate diff, typecheck, lint, test, build)
+├── prisma/
+│   ├── schema.prisma             # User, Favorite, Watchlist, History, Comment, Friends, RefreshToken
+│   └── migrations/               # Migrations SQL versionadas
+├── src/
+│   ├── config/                   # env.ts e prisma.ts
+│   ├── controllers/              # auth, favorite, watchList, history, comment, friends
+│   ├── docs/                     # auth.swagger.yaml, components.swagger.yaml, lists.swagger.yaml
+│   ├── middlewares/              # auth.middleware.ts, validate.middleware.ts
+│   ├── routes/
+│   │   ├── index.ts              # Prefixo /api
+│   │   └── v2/                   # Rotas versionadas v2 por domínio
+│   ├── services/                 # Regras de negócio e persistência via Prisma
+│   ├── types/                    # jwt.types.ts
+│   ├── utils/                    # app-error, handle-error, hash.util, jwt.util, zod schemas
+│   ├── app.ts                    # Middlewares globais, Swagger e tratamento de erros
+│   ├── server.ts                 # Servidor HTTP e graceful shutdown
+│   └── swaggerConfig.ts
+├── tests/                        # auth.test.ts, lists.test.ts (Vitest + Supertest)
+├── Dockerfile
+└── docker-compose.yml            # PostgreSQL 17 + API
 ```
 
-## Como rodar localmente
+## Principais Endpoints
 
-**Pré-requisitos:** Node.js 20 ou superior e um PostgreSQL acessível.
+| Método | Rota | Autenticação | Descrição |
+| :--- | :--- | :---: | :--- |
+| `GET` | `/health` e `/` | Pública | Health check da API |
+| `GET` | `/api-docs` | Pública | Documentação interativa Swagger UI |
+| `POST` | `/api/auth/v2/register` | Pública | Registra novo usuário |
+| `POST` | `/api/auth/v2/login` | Pública | Autentica e retorna Access + Refresh Token |
+| `POST` | `/api/auth/v2/refresh` | Refresh Token | Emite novo par de tokens |
+| `POST` | `/api/auth/v2/logout` | Bearer JWT | Revoga o refresh token informado |
+| `GET` | `/api/auth/v2/me` | Bearer JWT | Retorna dados do usuário autenticado |
+| `GET` / `PUT` / `DELETE` | `/api/auth/v2/users`, `/getByName`, `/users/:id` | Bearer JWT | Consulta, busca por nome, atualização e remoção de usuários |
+| `POST` / `GET` / `DELETE` | `/api/favorites/v2/favorite` | Bearer JWT | Adiciona, lista ou remove favoritos |
+| `GET` | `/api/favorites/v2/publicFavorite` | Pública | Lista favoritos públicos de um usuário |
+| `POST` / `GET` / `DELETE` | `/api/watchList/v2/watchlist` | Bearer JWT | Adiciona, lista ou remove itens da watchlist |
+| `GET` | `/api/watchList/v2/publicWatchlist` | Pública | Lista watchlist pública de um usuário |
+| `POST` / `GET` / `DELETE` | `/api/history/v2/history` | Bearer JWT | Registra, lista ou limpa o histórico |
+| `GET` | `/api/history/v2/publicHistory` | Pública | Lista histórico público de um usuário |
+| `POST` / `GET` / `PUT` / `DELETE` | `/api/comments/v2/comments` (`/:crossoverId`, `/:commentId`) | Mista (`GET` público) | Cria, lista por obra, edita e remove comentários |
+| `POST` | `/api/comments/v2/comments/:commentId/like` e `/unlike` | Bearer JWT | Adiciona ou remove curtida em comentário |
+| `POST` / `DELETE` / `GET` | `/api/friends/v2/friends` (`/:friendId`) e `/publicFriends` | Mista (`publicFriends` público) | Gerencia e lista amizades |
 
-```bash
-git clone https://github.com/JorgeBublitz/trackflix-api.git
-cd TrackFlix_API
-npm install
-cp .env.example .env        # preencha DATABASE_URL e os segredos JWT
-npx prisma migrate deploy   # cria as tabelas
-npm run dev                 # http://localhost:3000
-```
+## Segurança & Qualidade
 
-### Variáveis de ambiente
+- **Access & Refresh Tokens (`HS256`):** segredos separados (`JWT_ACCESS_SECRET` e `JWT_REFRESH_SECRET`), verificação restrita a `algorithms: ['HS256']`, `jwtid` único via `crypto.randomUUID()` e persistência de refresh tokens em tabela dedicada (`RefreshToken`).
+- **Rate Limiting Dedicado:** limite global de `100 req / 15 min` em `/api` e limite estrito de `10 req / 1 min` em `/api/auth/v2/login`, `/register` e `/refresh`.
+- **Proteção HTTP:** `helmet()`, limite de corpo de `100kb` com respostas explícitas `413` / `400` para payload grande ou JSON malformado, `Cache-Control: no-store` em `/api` e CORS configurável via `CORS_ORIGIN`.
+- **Validação e Criptografia:** senhas com `bcryptjs` e validação de entrada com Zod v4 (`body` e `params`).
+- **Testes e CI:** testes de integração (`tests/auth.test.ts`, `tests/lists.test.ts`) com Vitest + Supertest e pipeline no GitHub Actions validando migrations (`prisma migrate diff`), `typecheck`, `lint`, `test` e `build`.
 
-| Variável | Descrição |
-| --- | --- |
-| `PORT` | Porta do servidor (padrão `3000`) |
-| `NODE_ENV` | `development`, `production` ou `test` |
-| `CORS_ORIGIN` | Origens permitidas em produção, separadas por vírgula |
-| `JWT_ACCESS_SECRET` / `JWT_REFRESH_SECRET` | Segredos de assinatura dos tokens |
-| `JWT_ACCESS_EXPIRATION` / `JWT_REFRESH_EXPIRATION` | Validade dos tokens (padrão `15m` e `7d`) |
-| `DATABASE_URL` / `DIRECT_URL` | Conexão com o PostgreSQL |
+## Como Rodar
 
-## Scripts
-
-| Comando | O que faz |
-| --- | --- |
-| `npm run dev` | Servidor com recarga automática |
-| `npm test` | Testes de integração (usa o banco do `DATABASE_URL`, que é limpo a cada teste) |
-| `npm run lint` | ESLint |
-| `npm run typecheck` | Checagem de tipos do TypeScript |
-| `npm run build` / `npm start` | Build de produção e execução |
-
-> Use um banco separado para os testes: a suíte apaga os dados antes de cada caso.
-
-## Licença
-
-MIT. Veja [LICENSE](LICENSE).
-
-## Execução com Docker Compose
-
-Sobe a API e o PostgreSQL 17 com migrations automáticas em um único comando:
+### Com Docker Compose (recomendado)
 
 ```bash
 docker compose up --build
 ```
+
+A API ficará acessível em `http://localhost:3000` e o Swagger UI em `http://localhost:3000/api-docs`.
+
+### Execução Local
+
+```bash
+cp .env.example .env
+# Configure DATABASE_URL, DIRECT_URL, JWT_ACCESS_SECRET e JWT_REFRESH_SECRET
+
+npm install
+npm run prisma:generate
+npm run prisma:deploy
+npm run dev
+```
+
+### Scripts úteis
+
+| Comando | Descrição |
+| :--- | :--- |
+| `npm run dev` | Inicia em modo desenvolvimento (`nodemon` + `ts-node`) |
+| `npm test` | Executa a suíte de testes (`vitest run`) |
+| `npm run typecheck` | Verifica tipos TypeScript (`tsc --noEmit`) |
+| `npm run lint` | Executa ESLint |
+| `npm run build` / `npm start` | Compila com `tsc` e executa `dist/server.js` |
+| `npm run prisma:migrate` | Executa `prisma migrate dev` |
+
+---
+
+Desenvolvido por Jorge Bublitz
