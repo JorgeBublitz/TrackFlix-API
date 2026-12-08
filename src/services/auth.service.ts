@@ -1,3 +1,4 @@
+import { createHash } from 'crypto';
 import prisma from '../config/prisma';
 
 import { HashUtil } from '../utils/hash.util';
@@ -5,6 +6,10 @@ import { JwtUtil } from '../utils/jwt.util';
 import { AppError } from '../utils/app-error';
 import { TokenPair } from '../types/jwt.types';
 import { RegisterInput, LoginInput } from '../utils/zod/validation.schemas';
+
+function hashRefreshToken(token: string): string {
+  return createHash('sha256').update(token).digest('hex');
+}
 
 export class AuthService {
   // 🟩 CREATE — Registrar novo usuário
@@ -108,23 +113,24 @@ export class AuthService {
 
     const accessToken = JwtUtil.generateAccessToken(payload);
     const refreshToken = JwtUtil.generateRefreshToken(payload);
+    const tokenHash = hashRefreshToken(refreshToken);
 
-    // Deletar refresh tokens antigos
-    await prisma.refreshToken.deleteMany({ where: { userId: user.id } });
-
-    // Criar novo token de refresh
-    await prisma.refreshToken.create({
-      data: {
-        token: refreshToken,
-        userId: user.id,
-        expiresAt: JwtUtil.getRefreshTokenExpirationDate(),
-      },
-    });
+    // Rotação transacional: remove tokens anteriores e armazena apenas o hash SHA-256
+    await prisma.$transaction([
+      prisma.refreshToken.deleteMany({ where: { userId: user.id } }),
+      prisma.refreshToken.create({
+        data: {
+          token: tokenHash,
+          userId: user.id,
+          expiresAt: JwtUtil.getRefreshTokenExpirationDate(),
+        },
+      }),
+    ]);
 
     return { accessToken, refreshToken };
   }
 
-  // ♻️ REFRESH — Renovar tokens
+  // ♻️ REFRESH — Renovar tokens com hash SHA-256, detecção de reuso e transação ACID
   static async refreshAccessToken(refreshToken: string): Promise<TokenPair> {
     let payload;
     try {
@@ -133,18 +139,20 @@ export class AuthService {
       throw new AppError('Refresh token inválido', 401);
     }
 
+    const tokenHash = hashRefreshToken(refreshToken);
     const storedToken = await prisma.refreshToken.findUnique({
-      where: { token: refreshToken },
+      where: { token: tokenHash },
     });
 
-    if (!storedToken) throw new AppError('Refresh token inválido', 401);
+    if (!storedToken) {
+      // Detecção de reutilização de token já rotacionado/revogado: invalida todas as sessões do usuário
+      await prisma.refreshToken.deleteMany({ where: { userId: payload.userId } });
+      throw new AppError('Refresh token inválido', 401);
+    }
     if (storedToken.expiresAt < new Date()) {
       await prisma.refreshToken.delete({ where: { id: storedToken.id } });
       throw new AppError('Refresh token expirado', 401);
     }
-
-    // Remove o antigo e cria um novo (rotaciona o refresh token)
-    await prisma.refreshToken.delete({ where: { id: storedToken.id } });
 
     const newAccessToken = JwtUtil.generateAccessToken({
       userId: payload.userId,
@@ -154,20 +162,26 @@ export class AuthService {
       userId: payload.userId,
       email: payload.email,
     });
+    const newTokenHash = hashRefreshToken(newRefreshToken);
 
-    await prisma.refreshToken.create({
-      data: {
-        token: newRefreshToken,
-        userId: payload.userId,
-        expiresAt: JwtUtil.getRefreshTokenExpirationDate(),
-      },
-    });
+    await prisma.$transaction([
+      prisma.refreshToken.delete({ where: { id: storedToken.id } }),
+      prisma.refreshToken.create({
+        data: {
+          token: newTokenHash,
+          userId: payload.userId,
+          expiresAt: JwtUtil.getRefreshTokenExpirationDate(),
+        },
+      }),
+    ]);
 
     return { accessToken: newAccessToken, refreshToken: newRefreshToken };
   }
 
-  // 🚪 LOGOUT — Invalidar refresh token
+  // 🚪 LOGOUT — Invalidar refresh token (por hash SHA-256)
   static async logout(refreshToken: string): Promise<void> {
-    await prisma.refreshToken.deleteMany({ where: { token: refreshToken } });
+    await prisma.refreshToken.deleteMany({
+      where: { token: hashRefreshToken(refreshToken) },
+    });
   }
 }

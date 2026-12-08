@@ -1,5 +1,7 @@
 <div align="center">
 
+<img src="./assets/banner.svg" alt="TrackFlix API Architecture Banner" width="100%" />
+
 # TrackFlix API
 
 **API REST para gerenciamento de favoritos, watchlist, histórico, comentários e rede de amigos integrada a IDs de filmes e séries (TMDB).**
