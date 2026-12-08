@@ -159,3 +159,71 @@ describe('Usuários', () => {
     await api().delete('/api/auth/v2/users/nao-e-uuid').set(user.auth).expect(400);
   });
 });
+
+describe('Segurança e concorrência de Refresh Tokens', () => {
+  it('armazena apenas o hash SHA-256 do refresh token no PostgreSQL (nunca texto puro)', async () => {
+    const user = await createUser();
+    const rows = await prisma.refreshToken.findMany({ where: { userId: user.id } });
+    expect(rows).toHaveLength(1);
+    expect(rows[0].token).not.toBe(user.refreshToken);
+    expect(rows[0].token).toMatch(/^[a-f0-9]{64}$/);
+  });
+
+  it('detecta reutilização de refresh token já rotacionado e revoga todas as sessões do usuário', async () => {
+    const user = await createUser();
+
+    // Rotação legítima: T1 -> T2
+    const rotated = await api()
+      .post('/api/auth/v2/refresh')
+      .send({ refreshToken: user.refreshToken })
+      .expect(200);
+    const secondRefreshToken = rotated.body.data.refreshToken as string;
+    expect(secondRefreshToken).toBeDefined();
+
+    // Replay malicioso de T1: deve retornar 401 E revogar T2 (família inteira)
+    await api()
+      .post('/api/auth/v2/refresh')
+      .send({ refreshToken: user.refreshToken })
+      .expect(401);
+
+    await api()
+      .post('/api/auth/v2/refresh')
+      .send({ refreshToken: secondRefreshToken })
+      .expect(401);
+
+    const remaining = await prisma.refreshToken.count({ where: { userId: user.id } });
+    expect(remaining).toBe(0);
+  });
+
+  it('trata rotação concorrente de refresh token atomicamente (no máximo 1 vence sob 5 chamadas simultâneas)', async () => {
+    const user = await createUser();
+
+    const results = await Promise.all(
+      Array.from({ length: 5 }, () =>
+        api().post('/api/auth/v2/refresh').send({ refreshToken: user.refreshToken }),
+      ),
+    );
+
+    const ok = results.filter((r) => r.status === 200);
+    const rejected = results.filter((r) => r.status === 401);
+
+    expect(ok.length).toBe(1);
+    expect(rejected.length).toBe(4);
+  });
+
+  it('rejeita refresh token expirado no banco com 401 e revoga a sessão', async () => {
+    const user = await createUser();
+    await prisma.refreshToken.updateMany({
+      where: { userId: user.id },
+      data: { expiresAt: new Date(Date.now() - 60_000) },
+    });
+
+    await api()
+      .post('/api/auth/v2/refresh')
+      .send({ refreshToken: user.refreshToken })
+      .expect(401);
+
+    const remaining = await prisma.refreshToken.count({ where: { userId: user.id } });
+    expect(remaining).toBe(0);
+  });
+});
