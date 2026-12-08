@@ -130,7 +130,7 @@ export class AuthService {
     return { accessToken, refreshToken };
   }
 
-  // ♻️ REFRESH — Renovar tokens com hash SHA-256, detecção de reuso e transação ACID
+  // ♻️ REFRESH — Rotação atômica contra concorrência + hash SHA-256 + detecção de reuso
   static async refreshAccessToken(refreshToken: string): Promise<TokenPair> {
     let payload;
     try {
@@ -140,20 +140,6 @@ export class AuthService {
     }
 
     const tokenHash = hashRefreshToken(refreshToken);
-    const storedToken = await prisma.refreshToken.findUnique({
-      where: { token: tokenHash },
-    });
-
-    if (!storedToken) {
-      // Detecção de reutilização de token já rotacionado/revogado: invalida todas as sessões do usuário
-      await prisma.refreshToken.deleteMany({ where: { userId: payload.userId } });
-      throw new AppError('Refresh token inválido', 401);
-    }
-    if (storedToken.expiresAt < new Date()) {
-      await prisma.refreshToken.delete({ where: { id: storedToken.id } });
-      throw new AppError('Refresh token expirado', 401);
-    }
-
     const newAccessToken = JwtUtil.generateAccessToken({
       userId: payload.userId,
       email: payload.email,
@@ -163,17 +149,37 @@ export class AuthService {
       email: payload.email,
     });
     const newTokenHash = hashRefreshToken(newRefreshToken);
+    const newExpiresAt = JwtUtil.getRefreshTokenExpirationDate();
 
-    await prisma.$transaction([
-      prisma.refreshToken.delete({ where: { id: storedToken.id } }),
-      prisma.refreshToken.create({
+    // Transação interativa com deleteMany condicional:
+    // Em requisições concorrentes com o mesmo token, APENAS UMA obtém count === 1.
+    // Qualquer corrida/reuso cai em count === 0 e revoga todas as sessões do usuário.
+    const rotated = await prisma.$transaction(async (tx) => {
+      const consumed = await tx.refreshToken.deleteMany({
+        where: {
+          token: tokenHash,
+          expiresAt: { gt: new Date() },
+        },
+      });
+
+      if (consumed.count === 0) {
+        await tx.refreshToken.deleteMany({ where: { userId: payload.userId } });
+        return false;
+      }
+
+      await tx.refreshToken.create({
         data: {
           token: newTokenHash,
           userId: payload.userId,
-          expiresAt: JwtUtil.getRefreshTokenExpirationDate(),
+          expiresAt: newExpiresAt,
         },
-      }),
-    ]);
+      });
+      return true;
+    });
+
+    if (!rotated) {
+      throw new AppError('Refresh token inválido ou expirado', 401);
+    }
 
     return { accessToken: newAccessToken, refreshToken: newRefreshToken };
   }
