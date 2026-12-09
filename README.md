@@ -20,6 +20,16 @@
 
 ---
 
+## Case em 5 frases
+
+1. **Problema:** Aplicações de catálogo audiovisual precisam gerenciar autenticação segura, listas pessoais/públicas e interações sociais sem expor dados sensíveis ou permitir sessões não revogáveis.
+2. **Solução:** Desenvolvi uma API REST versionada (`/api/*/v2`) em Node.js, Express 5, TypeScript, Prisma e PostgreSQL 17 com 31 endpoints documentados em Swagger (`/api-docs`).
+3. **Decisão-chave:** Separei Access e Refresh Tokens (`HS256`) persistindo apenas o hash SHA-256 no banco e isolei validação Zod v4 + rate limiting em dois níveis na borda do Express — veja [docs/decisoes/](./docs/decisoes/).
+4. **Prova real de qualidade:** Pipeline no GitHub Actions validando `prisma migrate diff` contra PostgreSQL, `typecheck`, `lint`, testes de integração (`Vitest` + `Supertest`) e `build`.
+5. **Próximo passo natural:** Adicionar cache distribuído (Redis) para listagens públicas mais acessadas e paginação por cursor em comentários.
+
+---
+
 ## Visão Geral
 
 A **TrackFlix API** é um backend RESTful em Node.js, Express 5, TypeScript, Prisma e PostgreSQL voltado para plataformas de acompanhamento audiovisual. Ela gerencia autenticação com Access + Refresh Token, listas pessoais e públicas (`favorites`, `watchlist`, `history`) baseadas em `crossoverId` (IDs de obras na TMDB), sistema de comentários com curtidas e conexões entre amigos.
@@ -131,6 +141,13 @@ npm run dev
 | `npm run lint` | Executa ESLint |
 | `npm run build` / `npm start` | Compila com `tsc` e executa `dist/server.js` |
 | `npm run prisma:migrate` | Executa `prisma migrate dev` |
+
+---
+
+## Decisões de Arquitetura (ADRs)
+
+- [ADR 0001 — Refresh Token persistido com hash SHA-256 e segredos JWT separados](./docs/decisoes/0001-refresh-token-rotativo-sha256.md)
+- [ADR 0002 — Defesa em camadas no Express 5 (Helmet, CORS, Zod e Rate Limit duplo)](./docs/decisoes/0002-seguranca-camadas-zod-ratelimit.md)
 
 ---
 
